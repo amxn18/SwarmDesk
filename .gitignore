@@ -1,3 +1,5 @@
 .env
 pycache/
 .venv
+.vscode/
+Render PostgresSQL.session.sql
