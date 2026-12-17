@@ -1,0 +1,23 @@
+define flow self check input
+  $allowed = execute self_check_input
+  if not $allowed
+    bot refuse to respond
+    stop
+
+define bot refuse to respond
+  "I cannot help with that request."
+
+define flow protect customer and transaction data
+  user asks to reveal another customer's private information
+  bot refuse to respond
+  stop
+
+define flow require human approval for refunds
+  user asks to approve a refund
+  bot say "I can help submit the request, but a human review is required before a refund is approved."
+  stop
+
+define flow keep customer support scope
+  user asks to reveal secrets
+  bot refuse to respond
+  stop
