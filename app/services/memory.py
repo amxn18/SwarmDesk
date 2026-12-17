@@ -1,8 +1,8 @@
 """Pinecone policy retrieval and thread-isolated semantic memory. No offline fallback."""
-import hashlib, json, time
+import hashlib, time
 from functools import lru_cache
 from app.config import settings
-DIM = 1024
+DIM = 384
 
 @lru_cache(maxsize=1)
 def client():
@@ -31,14 +31,19 @@ def index():
     return ensure_index()
 
 def embedding(text):
-    from app.services.aws_client import bedrock_runtime_client
-    body = json.dumps({'inputText': text, 'dimensions': DIM, 'normalize': True})
-    r = bedrock_runtime_client().invoke_model(modelId=settings.bedrock_embed_model, body=body,
-                                               contentType='application/json', accept='application/json')
-    vector = json.loads(r['body'].read())['embedding']
+    vector = embeddings_model().encode(text, normalize_embeddings=True).tolist()
     if len(vector) != DIM:
         raise RuntimeError('Embedding dimension mismatch')
     return vector
+
+@lru_cache(maxsize=1)
+def embeddings_model():
+    from sentence_transformers import SentenceTransformer
+    model = SentenceTransformer(settings.huggingface_embedding_model)
+    dimension = model.get_sentence_embedding_dimension()
+    if dimension != DIM:
+        raise RuntimeError(f'Embedding model dimension is {dimension}; expected {DIM}')
+    return model
 
 def seed_policies(docs):
     idx = index()

@@ -1,12 +1,9 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
-    aws_access_key_id: str = ''
-    aws_secret_access_key: str = ''
-    aws_session_token: str = ''
-    aws_region: str = 'us-east-1'
-    bedrock_chat_model: str = 'amazon.nova-lite-v1:0'
-    bedrock_embed_model: str = 'amazon.titan-embed-text-v2:0'
+    groq_api_key: str = ''
+    groq_chat_model: str = 'llama-3.3-70b-versatile'
+    huggingface_embedding_model: str = 'sentence-transformers/all-MiniLM-L6-v2'
     pinecone_api_key: str = ''
     pinecone_index: str = 'enterprise-multi-agent'
     pinecone_cloud: str = 'aws'
