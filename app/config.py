@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     langsmith_api_key: str = ''
     langsmith_project: str = 'SwarmDesk'
     langsmith_endpoint: str = 'https://api.smith.langchain.com'
+    redis_url: str = ''
+    policy_cache_ttl_seconds: int = 3600
+    policy_cache_version: str = 'v1'
     enable_nemo: bool = True
     model_config = SettingsConfigDict(env_file='.env', extra='ignore')
 

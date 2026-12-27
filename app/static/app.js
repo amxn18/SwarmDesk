@@ -29,6 +29,21 @@
     chat.querySelector('.welcome-block')?.remove();
   }
 
+  function appendSafeAnswer(element, text) {
+    // Render the small Markdown subset the assistant uses without accepting HTML.
+    const bold = /\*\*([^*]+)\*\*/g;
+    let cursor = 0;
+    let match;
+    while ((match = bold.exec(text)) !== null) {
+      element.append(document.createTextNode(text.slice(cursor, match.index)));
+      const strong = document.createElement('strong');
+      strong.textContent = match[1];
+      element.append(strong);
+      cursor = bold.lastIndex;
+    }
+    element.append(document.createTextNode(text.slice(cursor)));
+  }
+
   function addBubble(text, role, options = {}) {
     clearWelcome();
     const element = document.createElement('div');
@@ -39,7 +54,9 @@
       label.textContent = options.error ? 'NOTICE' : 'SWARMDESK';
       element.append(label);
     }
-    element.append(document.createTextNode(String(text)));
+    const content = String(text);
+    if (role === 'ai' && !options.error) appendSafeAnswer(element, content);
+    else element.append(document.createTextNode(content));
     chat.append(element);
     chat.scrollTop = chat.scrollHeight;
     liveRegion.textContent = `${role === 'user' ? 'You' : 'SwarmDesk'}: ${String(text)}`;
