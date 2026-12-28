@@ -1,0 +1,185 @@
+name: SwarmDesk CI/CD
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - README.md
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swarmdesk-deployment
+  cancel-in-progress: false
+
+jobs:
+  integration:
+    name: Check Python syntax
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile application modules
+        run: python -m compileall -q app
+
+  build-and-push:
+    name: Build and push image to ECR
+    needs: integration
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push commit-tagged image
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY_NAME }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test -n "$ECR_REGISTRY"
+          test -n "$ECR_REPOSITORY"
+          image="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          docker build --pull -t "$image" .
+          docker push "$image"
+
+  deploy:
+    name: Deploy on EC2 self-hosted runner
+    needs: build-and-push
+    runs-on: [self-hosted, linux, x64]
+    environment: production
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Pull image and deploy SwarmDesk
+        env:
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY_NAME }}
+          IMAGE_TAG: ${{ github.sha }}
+
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_CHAT_MODEL: ${{ vars.GROQ_CHAT_MODEL || 'qwen/qwen3.8-27b' }}
+          PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
+          PINECONE_INDEX: ${{ vars.PINECONE_INDEX || 'swarmdesk' }}
+          PINECONE_CLOUD: ${{ vars.PINECONE_CLOUD || 'aws' }}
+          PINECONE_REGION: ${{ vars.PINECONE_REGION || 'us-east-1' }}
+
+          LANGSMITH_TRACING: ${{ vars.LANGSMITH_TRACING || 'false' }}
+          LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
+          LANGSMITH_PROJECT: ${{ vars.LANGSMITH_PROJECT || 'SwarmDesk' }}
+          LANGSMITH_ENDPOINT: ${{ vars.LANGSMITH_ENDPOINT || 'https://api.smith.langchain.com' }}
+
+          ENABLE_NEMO: ${{ vars.ENABLE_NEMO || 'true' }}
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          POLICY_CACHE_TTL_SECONDS: ${{ vars.POLICY_CACHE_TTL_SECONDS || '3600' }}
+          POLICY_CACHE_VERSION: ${{ vars.POLICY_CACHE_VERSION || 'v1' }}
+        run: |
+          set -euo pipefail
+
+          required=(
+            AWS_REGION ECR_REPOSITORY DATABASE_URL GROQ_API_KEY PINECONE_API_KEY PINECONE_INDEX
+          )
+          for name in "${required[@]}"; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing required GitHub environment secret or variable: $name"
+              exit 1
+            fi
+          done
+          if [[ "${LANGSMITH_TRACING,,}" == "true" && -z "${LANGSMITH_API_KEY:-}" ]]; then
+            echo "::error::LANGSMITH_API_KEY is required when LANGSMITH_TRACING=true"
+            exit 1
+          fi
+
+          account_id=$(aws sts get-caller-identity --query Account --output text)
+          image="${account_id}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPOSITORY}:${IMAGE_TAG}"
+          docker pull "$image"
+          docker volume create swarmdesk-hf-cache >/dev/null
+
+          restore_previous() {
+            docker rm -f swarmdesk >/dev/null 2>&1 || true
+            if docker container inspect swarmdesk-previous >/dev/null 2>&1; then
+              docker rename swarmdesk-previous swarmdesk
+              docker start swarmdesk >/dev/null
+            fi
+          }
+
+          if docker container inspect swarmdesk >/dev/null 2>&1; then
+            docker stop swarmdesk >/dev/null
+            docker rm -f swarmdesk-previous >/dev/null 2>&1 || true
+            docker rename swarmdesk swarmdesk-previous
+          fi
+
+          if ! docker run -d \
+            --name swarmdesk \
+            --restart unless-stopped \
+            --publish 8000:8000 \
+            --volume swarmdesk-hf-cache:/home/swarmdesk/.cache/huggingface \
+            --env DATABASE_URL \
+            --env GROQ_API_KEY \
+            --env GROQ_CHAT_MODEL \
+            --env PINECONE_API_KEY \
+            --env PINECONE_INDEX \
+            --env PINECONE_CLOUD \
+            --env PINECONE_REGION \
+            --env LANGSMITH_TRACING \
+            --env LANGSMITH_API_KEY \
+            --env LANGSMITH_PROJECT \
+            --env LANGSMITH_ENDPOINT \
+            --env ENABLE_NEMO \
+            --env REDIS_URL \
+            --env POLICY_CACHE_TTL_SECONDS \
+            --env POLICY_CACHE_VERSION \
+            "$image"; then
+            restore_previous
+            exit 1
+          fi
+
+          ready=false
+          for attempt in $(seq 1 45); do
+            if curl --fail --silent http://127.0.0.1:8000/api/ready \
+              | grep -Eq '"ready"[[:space:]]*:[[:space:]]*true'; then
+              ready=true
+              break
+            fi
+            sleep 4
+          done
+
+          if [ "$ready" != true ]; then
+            echo "::error::SwarmDesk did not become ready; rolling back"
+            docker logs --tail 100 swarmdesk || true
+            restore_previous
+            exit 1
+          fi
+
+          docker rm -f swarmdesk-previous >/dev/null 2>&1 || true
+          echo "SwarmDesk is ready on port 8000"
