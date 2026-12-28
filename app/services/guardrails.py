@@ -31,10 +31,12 @@ def validate(text):
     if any(re.search(p, text, re.IGNORECASE) for p in _BLOCK_PATTERNS):
         raise ValueError('Request blocked by input guardrails: unsafe instruction detected.')
     if settings.enable_nemo:
-        # The NeMo input flow is a classifier. Do not return its generated reply
-        # to the user; a benign message must still go through the agents.
-        result = get_rails().generate(messages=[{'role': 'user', 'content': text}])
-        content = result.get('content', '') if isinstance(result, dict) else getattr(result, 'content', '')
-        if 'i cannot help with that request' in str(content).lower():
+        # check() runs the configured input rails without NeMo's dialog and
+        # response-generation path. This keeps validation separate from the
+        # LangGraph answer and avoids spending a full response-token budget here.
+        from nemoguardrails.rails.llm.options import RailStatus
+
+        result = get_rails().check(messages=[{'role': 'user', 'content': text}])
+        if result.status == RailStatus.BLOCKED:
             raise ValueError('Request blocked by NeMo Guardrails.')
     return text
